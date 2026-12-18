@@ -1,28 +1,70 @@
 name: Daily News Brief
 
 on:
-  # Runs every day at 7:00 AM IST (01:30 UTC)
+  # GitHub starts scheduled jobs late by an unpredictable amount, so we start
+  # EARLY (6:37 AM IST = 01:07 UTC). The script then waits until exactly
+  # 7:00 AM IST before fetching the news and sending the email.
   schedule:
-    - cron: "30 1 * * *"
+    - cron: "7 1 * * *"
   # Adds a "Run workflow" button so you can test it any time
   workflow_dispatch:
+
+# Never let two runs overlap; a second run waits for the first to finish.
+concurrency:
+  group: daily-news-brief
+  cancel-in-progress: false
 
 jobs:
   send-brief:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 90
     steps:
       - name: Get the code
         uses: actions/checkout@v4
 
+      - name: Work out today's date (India)
+        id: day
+        run: echo "date=$(TZ=Asia/Kolkata date +%F)" >> "$GITHUB_OUTPUT"
+
+      # Duplicate guard: a marker is saved after each successful scheduled send.
+      # If GitHub fires the schedule twice, the second run finds the marker and skips.
+      - name: Check if today's email was already sent
+        id: sent
+        uses: actions/cache/restore@v4
+        with:
+          path: sent.flag
+          key: sent-${{ steps.day.outputs.date }}
+
       - name: Set up Python
+        if: steps.sent.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Build and email the news brief
-        run: python toi_daily_digest.py --send
+        if: steps.sent.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python toi_daily_digest.py --send --send-at 07:00
+          else
+            python toi_daily_digest.py --send
+          fi
         env:
           EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
           EMAIL_RECIPIENTS: ${{ secrets.EMAIL_RECIPIENTS }}
+
+      - name: Mark today as sent
+        if: github.event_name == 'schedule' && steps.sent.outputs.cache-hit != 'true'
+        run: echo "sent on $(date -u)" > sent.flag
+
+      - name: Save the marker
+        if: github.event_name == 'schedule' && steps.sent.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sent.flag
+          key: sent-${{ steps.day.outputs.date }}
+
+      - name: Skipped (already sent today)
+        if: steps.sent.outputs.cache-hit == 'true' && github.event_name != 'workflow_dispatch'
+        run: echo "Today's email was already sent. Skipping to avoid a duplicate."

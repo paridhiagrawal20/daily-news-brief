@@ -343,8 +343,30 @@ def send_email(text: str, html_body: str, txt_path: Path, today: datetime) -> No
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
+def wait_until(hhmm: str, max_wait_minutes: int = 60) -> None:
+    """
+    Sleep until HH:MM India time, so the email goes out at a fixed time even
+    when GitHub starts the job early or late. If that time has already passed
+    (GitHub was late) it returns at once and the email is sent immediately.
+    Waits are capped so a manual run at some random hour never hangs.
+    """
+    hour, minute = (int(x) for x in hhmm.split(":"))
+    now = datetime.now(TIMEZONE)
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    wait = (target - now).total_seconds()
+    if wait <= 0:
+        log.info("Target time %s IST already passed; sending now.", hhmm)
+    elif wait > max_wait_minutes * 60:
+        log.info("Target %s IST is more than %d min away; not waiting.", hhmm, max_wait_minutes)
+    else:
+        log.info("Waiting %d min %d s until %s IST...", wait // 60, wait % 60, hhmm)
+        time.sleep(wait)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="TOI morning brief: 8 India + 2 World headlines")
+    parser.add_argument("--send-at", metavar="HH:MM",
+                        help="wait until this India time (24h, e.g. 07:00) before fetching and sending")
     parser.add_argument("--send", action="store_true", help="email the brief after creating it")
     parser.add_argument("--india", type=int, default=NUM_INDIA, help="India stories (default 8)")
     parser.add_argument("--world", type=int, default=NUM_WORLD, help="World stories (default 2)")
@@ -353,6 +375,9 @@ def main() -> int:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    if args.send_at:
+        wait_until(args.send_at)  # fetch news AFTER the wait so it is fresh at send time
 
     try:
         india_pool = load_stories([args.india_feed] if args.india_feed else INDIA_FEEDS)
